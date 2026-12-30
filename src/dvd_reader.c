@@ -433,22 +433,42 @@ static dvd_reader_t *DVDOpenCommon( void *priv,
   if(logcb)
     ctx->logcb = *logcb;
 
-  /* Try to open libdvdcss or fall back to standard functions */
-  have_css = dvdinput_setup( ctx, &ctx->logcb, type );
-
   // open files using the provided filesystem implementation
   if (fs != NULL && ppath != NULL)
   {
     ctx->fs = fs;
     dvdinput_setup_builtin(ctx, &ctx->logcb);
-    /* If the path is not a directory, assume it is an image file. */
-    if( ctx->fs->stat( ctx->fs, ppath, &fileinfo ) < 0 ||
-        ( fileinfo.st_mode & DVD_S_IFMT ) != DVD_S_IFDIR )
+    if( ctx->fs->stat( ctx->fs, ppath, &fileinfo ) < 0 )
     {
-      ctx->rd = DVDOpenImageFile( ctx, ppath, NULL, have_css );
+      free(ctx);
+      return NULL;
+    }
+    /* If the path is not a directory, assume it is a disk image file. */
+    if ( ( fileinfo.st_mode & DVD_S_IFMT ) != DVD_S_IFDIR )
+    {
+      ctx->rd = DVDOpenImageFile( ctx, ppath, NULL, 0 );
       if(!ctx->rd)
-          return DVDFreeContext(ctx);
-      cpxm_init_condition( ctx, type, have_css );
+      {
+        free(ctx);
+        return NULL;
+      }
+
+      /* detect the disc type from the directory layout like DVDProbeType does */
+      /* check for ifos */
+      uint32_t HAS_AUDIO_TS = 0, HAS_VIDEO_TS = 0, HAS_DVD_RTAV = 0;
+      UDFFindFile( ctx, "/AUDIO_TS/AUDIO_TS.IFO", &HAS_AUDIO_TS );
+      UDFFindFile( ctx, "/DVD_RTAV/VR_MANGR.IFO", &HAS_DVD_RTAV );
+      UDFFindFile( ctx, "/VIDEO_TS/VIDEO_TS.IFO", &HAS_VIDEO_TS );
+
+      /* if the disc only has dvd-a, play that.
+      * if the disc has dvd-vr, play that
+      * otherwise default to dvd-v */
+      if ( HAS_AUDIO_TS && !HAS_VIDEO_TS )
+        ctx->dvd_type = DVD_A;
+      else if ( HAS_DVD_RTAV )
+        ctx->dvd_type = DVD_VR;
+      else
+        ctx->dvd_type = DVD_V;
       return ctx;
     }
     ctx->rd = DVDOpenPath(ppath);
@@ -477,6 +497,7 @@ static dvd_reader_t *DVDOpenCommon( void *priv,
   /* Try to open DVD using stream_cb functions */
   if( priv != NULL && stream_cb != NULL )
   {
+    have_css = dvdinput_setup( ctx, &ctx->logcb, type );
     ctx->rd = DVDOpenImageFile( ctx, NULL, stream_cb, have_css );
     if(!ctx->rd)
         return DVDFreeContext(ctx);
@@ -491,6 +512,8 @@ static dvd_reader_t *DVDOpenCommon( void *priv,
   if( path == NULL )
     goto DVDOpen_error;
 
+  /* Try to open libdvdcss or fall back to standard functions */
+  have_css = dvdinput_setup( ctx, &ctx->logcb, type );
 
 #if defined(_WIN32) || defined(__OS2__)
   /* Strip off the trailing \ if it is not a drive */
