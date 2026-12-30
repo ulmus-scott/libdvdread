@@ -313,10 +313,11 @@ static int file_seek(dvd_input_t dev, int blocks)
     }
   } else {
     /* Returns the offset from the start of the file or -1 on error */
-    dvd_off_t off = dev->fs->file_seek(dev->file, blocks * (dvd_off_t)DVD_VIDEO_LB_LEN, SEEK_SET);
+    off64_t off = dev->fs->file_seek(dev->file, blocks * (off64_t)DVD_VIDEO_LB_LEN, SEEK_SET);
 
     if (off >= 0) {
-      dev->ipos = pos = (int)(off / DVD_VIDEO_LB_LEN);
+      pos = (int)(off / DVD_VIDEO_LB_LEN);
+      dev->ipos = pos;
     }
   }
 
@@ -366,12 +367,21 @@ static int file_read(dvd_input_t dev, void *buffer, int blocks,
        * returning the reads that went OK, and as in the POSIX spec
        * the file position is left unspecified after a failure. */
       dev->ipos = -1;
-      return -1;
+      if (read_bytes < INT_MIN) {
+        return -1;
+      }
+      return (int)read_bytes;
     }
 
     if(read_bytes == 0) {
-      /* Nothing more to read.  Return all of the whole blocks, if any.
-       * Adjust the file position back to the previous block boundary. */
+      /* Nothing more to read.  Return all of the whole blocks, if any,
+       * and a last partial block padded with zeros.
+       * Adjust the file position to the end of the returned blocks. */
+      if(bytes % DVD_VIDEO_LB_LEN) {
+        memset(((char*)buffer) + bytes, 0,
+               DVD_VIDEO_LB_LEN - bytes % DVD_VIDEO_LB_LEN);
+        blocks_read++;
+      }
       int ret = file_seek(dev, dev->ipos + blocks_read);
       if(ret < 0)
         return ret;
